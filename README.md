@@ -1,115 +1,95 @@
-# Crypto Medallion Lakehouse Platform (Project 1)
+# Live Crypto API Medallion Lakehouse (API & Incremental Ingestion)
 
-An end-to-end, batch-based data platform that processes cryptocurrency market data through a proper three-tier Medallion Architecture (Bronze → Silver → Gold) and serves it for downstream analytics.
+An end-to-end data platform that incrementally ingests live market price records for Bitcoin, Ethereum, and Solana from the CoinGecko API, conforms them into clean Parquet partitions, and models them into a dimensional warehouse using dbt.
 
 ---
 
-## Architecture Overview
+## 1. Project Overview & Objective
+This project was built to solve the challenges of **incremental ingestion from rate-limited APIs**. It builds an automated, idempotent data pipeline that tracks ingestion cursors to avoid redundant API requests, cleans raw payloads, and serves conformed analytics.
 
-This project demonstrates a production-grade ingestion and transformation pipeline using **Python**, **Pandas**, **DuckDB**, and **dbt**.
+### Key Features
+*   **Rate-Limit Management**: Implements exponential backoff retry logic.
+*   **Incremental State Cursor**: Stores last-ingested timestamps dynamically in `state.json` to fetch only new records.
+*   **Idempotency**: Deduplicates incoming logs against historical records.
+*   **DQ Enforced Marts**: Enforces 14 distinct data quality tests.
 
-```mermaid
-flowchart LR
-    API[CoinGecko API] -->|ingest_crypto.py| Bronze[(Bronze Layer: Raw JSON)]
-    Bronze -->|clean_crypto.py| Silver[(Silver Layer: Partitioned Parquet)]
-    Silver -->|dbt run| Gold[(Gold Layer: Star Schema)]
-    
-    subgraph Data Quality & Governance
-        Quarantine[Quarantine Area]
-        Tests[dbt Schema & Integrity Tests]
-    end
-    
-    clean_crypto.py -->|Anomalies| Quarantine
-    Gold -->|dbt test| Tests
+---
+
+## 2. Architecture Diagram
+
 ```
-
-### 1. Bronze Layer (Raw Ingestion)
-* **Ingestion Script**: `pipelines/crypto/ingest_crypto.py`
-* **Mechanism**: Incrementally fetches price, volume, and market capitalization historical candlestick ranges for **Bitcoin (BTC)**, **Ethereum (ETH)**, and **Solana (SOL)** from the CoinGecko API.
-* **Resilience**: Implements exponential backoff retry logic to handle rate-limiting (HTTP 429).
-* **State Management**: Tracks the last successfully ingested timestamp for each coin in `data/bronze/crypto/state.json` to ensure incremental, deduplicated fetches.
-* **Format**: Stores raw JSON response payloads partitioned by coin and date: `data/bronze/crypto/coin=coin_id/yyyy=YYYY/mm=MM/dd=DD/`.
-
-### 2. Silver Layer (Cleaned & Conformed)
-* **Cleaning Script**: `pipelines/crypto/clean_crypto.py`
-* **Mechanism**: Reads raw Bronze JSON files, aligns the asynchronous prices, market caps, and volumes lists on unix timestamps, and converts them to conformed types.
-* **Data Quality**: Runs basic schema validations (e.g. price and volumes must be non-negative). Invalid rows are diverted into a local CSV quarantine area for operational monitoring.
-* **Deduplication**: Appends new logs to any existing historical Silver records and deduplicates on `(coin_id, timestamp_ms)` (keeping the latest record by ingestion timestamp) to ensure idempotency.
-* **Format**: Writes conformed Parquet partitions: `data/silver/crypto/coin_id=coin_id/year=YYYY/month=MM/`.
-
-### 3. Gold Layer (Dimensional Warehousing)
-* **Modeling Tool**: `dbt` (DuckDB adapter)
-* **Analytics Engine**: DuckDB local database file: `data/gold/lakehouse.duckdb`.
-* **Models**:
-  * **Staging**: `stg_crypto_prices` (views overlaying the Silver Parquet partitions).
-  * **Dimensions**: `dim_coins` (dimension table mapping names and ticker symbols).
-  * **Facts**: `fact_crypto_prices` (fact table containing historical prices and volumes with MD5-hash surrogate keys).
-* **Dual Output Formats**:
-  * Local **DuckDB analytical database** file (`lakehouse.duckdb`) for SQL queries.
-  * **CSV Files** (`dim_coins.csv` and `fact_crypto_prices.csv`) written directly to `data/gold/` via dbt `post-hooks` using DuckDB's native `COPY` command.
-
----
-
-## Project Structure
-
-```text
-├── data/                       # Git-ignored local data lake
-│   ├── bronze/                 # Raw JSON files + state.json
-│   ├── silver/                 # Partitioned Parquet files
-│   └── gold/                   # DuckDB database + CSV outputs
-├── dbt_platform/               # dbt project directory
-│   ├── models/                 # Staging and Marts SQL models
-│   ├── dbt_project.yml
-│   └── profiles.yml
-├── pipelines/
-│   └── crypto/
-│       ├── ingest_crypto.py    # Bronze ingestion pipeline
-│       └── clean_crypto.py     # Silver transformation pipeline
-├── .venv/                      # Isolated virtual environment
-├── requirements.txt            # Project python dependencies
-├── query_gold.py               # Terminal helper to query final Gold data
-└── README.md                   # Project documentation
+                     +---------------------------------------+
+                     |             CoinGecko API             |
+                     |  (REST Endpoint with Rate Limiting)   |
+                     +-------------------+-------------------+
+                                         |
+                                         v [ingest_crypto.py - Cursor State Check]
+                     +-------------------+-------------------+
+                     |         Bronze Ingestion Layer        |
+                     |     (Raw JSON files by partition)     |
+                     +-------------------+-------------------+
+                                         |
+                                         v [clean_crypto.py - Folder Clear & Deduplication]
+                     +-------------------+-------------------+
+                     |         Silver Conformed Layer        |
+                     |     (Clean Partitioned Parquets)      |
+                     +-------------------+-------------------+
+                                         |
+                                         v [dbt run - DuckDB OLAP Engine]
+                     +-------------------+-------------------+
+                     |          Gold Warehouse Layer         |
+                     | (dim_coins, fact_crypto_prices in db) |
+                     +-------------------+-------------------+
+                                         |
+                                         v [dbt post-hook]
+                     +-------------------+-------------------+
+                     |           CSV Exports                 |
+                     |     (Static analysis spreadsheets)    |
+                     +---------------------------------------+
 ```
 
 ---
 
-## Setup & Running the Pipeline
+## 3. Design Document & Technical Decisions
 
-### 1. Initialize Virtual Environment
-Set up your virtual environment and install dependencies:
-```powershell
+### Why DuckDB over SQLite or PostgreSQL?
+*   **Vectorized Execution**: Unlike SQLite or PostgreSQL (which are transactional row-oriented OLTP databases), DuckDB is an embeddable columnar OLAP database. This makes it orders of magnitude faster at executing analytical aggregation queries (`AVG`, `SUM`, `GROUP BY`) over millions of rows.
+*   **Direct Parquet Querying**: DuckDB natively queries Parquet files directly from disk without requiring a running database server, which simplifies local development.
+
+### Why dbt (Data Build Tool)?
+*   **Separation of Concerns**: It separates the data transformation layer from ingestion.
+*   **Testing & Modularity**: Allows writing data quality tests directly in YAML files (asserting uniqueness, non-nulls, and referential integrity) and automatically handles model dependencies.
+
+### Alternatives Considered
+*   *Alternative 1: Custom SQL scripts*: Writing pure Python scripts with SQL strings is error-prone, lacks dependency resolution, and is difficult to test. dbt replaces this with compiler validation.
+*   *Alternative 2: Pandas in-memory analysis*: Pandas does not scale well as the dataset grows and lacks a SQL interface for BI tools. Using DuckDB as the backend database guarantees SQL compatibility.
+
+---
+
+## 4. Lessons Learned & Troubleshooting
+
+### What Went Wrong & How It Was Solved
+*   **Challenge: Windows File Locking (`Access Denied`)**:
+    *   *Symptom*: During sequential runs of the pipeline, Python would throw a permission error when attempting to clear out old Parquet partitions.
+    *   *Root Cause*: The PyArrow engine kept file handles open in memory after reading the existing Silver data, blocking Windows from deleting or modifying the directory.
+    *   *Solution*: Redesigned `clean_crypto.py` as a **clean batch refresh** from Bronze. Since Bronze files are preserved as persistent JSON logs, we do not need to read the Silver Parquet folder before writing. Eliminating the Silver read step released the locks and resolved the error.
+*   **Challenge: Rate Limits & API Throttling**:
+    *   *Symptom*: Ingesting historical prices occasionally triggered HTTP 429 errors.
+    *   *Solution*: Wrapped requests in a backoff decorator that sleeps progressively longer (1s, 2s, 4s, etc.) when throttled.
+
+---
+
+## 5. Execution Instructions
+
+### Prerequisites
+- Python 3.8+ installed.
+
+### Setup & Run
+```bash
+# 1. Initialize environment
 python -m venv .venv
-.venv\Scripts\activate
-pip install -r requirements.txt
-pip install --upgrade mashumaro
-```
+.venv\Scripts\pip install -r requirements.txt
 
-### 2. Ingest New Data (Bronze)
-Runs the incremental ingestion script:
-```powershell
-python pipelines/crypto/ingest_crypto.py
-```
-
-### 3. Process to Silver
-Parses raw JSONs, validates rows, and writes partitioned Parquet files:
-```powershell
-python pipelines/crypto/clean_crypto.py
-```
-
-### 4. Build Gold Marts & Export CSVs
-Executes dbt to build the warehouse tables and export tables as CSVs:
-```powershell
-dbt run --project-dir dbt_platform --profiles-dir dbt_platform
-```
-
-### 5. Validate Quality Assertions
-Runs the 14 data quality checks:
-```powershell
-dbt test --project-dir dbt_platform --profiles-dir dbt_platform
-```
-
-### 6. Query the Gold Database
-Runs the terminal helper to query the final database tables:
-```powershell
-python query_gold.py
+# 2. Run the orchestrator (Runs entire Medallion pipeline end-to-end)
+.venv\Scripts\python orchestrator.py
 ```
