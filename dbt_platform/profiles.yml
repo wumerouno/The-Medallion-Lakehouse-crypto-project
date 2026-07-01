@@ -1,0 +1,7 @@
+dbt_platform:
+  outputs:
+    dev:
+      type: duckdb
+      path: "data/gold/lakehouse.duckdb"
+      threads: 4
+  target: dev

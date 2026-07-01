@@ -1,0 +1,22 @@
+version: 2
+
+models:
+  - name: stg_crypto_prices
+    description: "Staged cryptocurrency price data, read directly from Silver Parquet files."
+    columns:
+      - name: coin_id
+        description: "The identifier of the cryptocurrency (e.g. bitcoin, ethereum, solana)."
+        tests:
+          - not_null
+      - name: timestamp_ms
+        description: "Unix timestamp in milliseconds for the price quote."
+        tests:
+          - not_null
+      - name: price_usd
+        description: "Price in USD."
+        tests:
+          - not_null
+      - name: price_date
+        description: "The calendar date of the price quote."
+        tests:
+          - not_null

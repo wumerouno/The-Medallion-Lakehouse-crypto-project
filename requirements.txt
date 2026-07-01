@@ -1,0 +1,7 @@
+requests
+pandas
+duckdb
+dbt-duckdb
+pyspark
+pyyaml
+pyarrow

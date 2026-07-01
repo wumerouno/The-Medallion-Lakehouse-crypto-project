@@ -1,0 +1,9 @@
+version: 2
+
+sources:
+  - name: silver_crypto
+    schema: main
+    meta:
+      external_location: "data/silver/crypto/**/*.parquet"
+    tables:
+      - name: crypto_prices

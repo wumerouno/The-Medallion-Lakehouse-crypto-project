@@ -1,0 +1,17 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.ipynb_checkpoints/
+
+# dbt
+dbt_packages/
+target/
+logs/
+*.db
+*.duckdb
+
+# Local Data Storage
+data/
